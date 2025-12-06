@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Juicy Breakout</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #050505;
+            overflow: hidden;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: 'Courier New', Courier, monospace;
+        }
+        canvas {
+            box-shadow: 0 0 50px rgba(0, 255, 255, 0.2);
+            border: 2px solid #333;
+            cursor: none; /* Hide cursor for immersion */
+        }
+        #ui {
+            position: absolute;
+            color: rgba(255, 255, 255, 0.5);
+            pointer-events: none;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <h1>NEON SMASH</h1>
+        <p>Click to Launch</p>
+    </div>
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+/** * JUICE SETTINGS 
+ * Tweak these to change the feel of the game
+ */
+const SETTINGS = {
+    particleCount: 15,
+    shakeIntensity: 10,
+    trailLength: 10,
+    hitStopDuration: 12, // in ms
+    ballSpeed: 7,
+    paddleColor: '#00ffff',
+    ballColor: '#ffffff'
+};
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// Resize handling
+canvas.width = 600;
+canvas.height = 800;
+
+// Game State
+let gameActive = false;
+let score = 0;
+let shakeTime = 0;
+let hitStopTimer = 0;
+
+// --- OBJECTS ---
+
+const paddle = {
+    x: canvas.width / 2 - 50,
+    y: canvas.height - 50,
+    width: 100,
+    height: 15,
+    color: SETTINGS.paddleColor
+};
+
+const ball = {
+    x: canvas.width / 2,
+    y: canvas.height / 2,
+    vx: 0,
+    vy: 0,
+    radius: 8,
+    // Squash and Stretch factors
+    scaleX: 1,
+    scaleY: 1,
+    trail: [] // Stores previous positions
+};
+
+// Generate Bricks
+const bricks = [];
+const cols = 7;
+const rows = 6;
+const padding = 10;
+const brickWidth = (canvas.width - (padding * (cols + 1))) / cols;
+const brickHeight = 25;
+
+for(let c=0; c<cols; c++) {
+    for(let r=0; r<rows; r++) {
+        bricks.push({
+            x: c * (brickWidth + padding) + padding,
+            y: r * (brickHeight + padding) + 80,
+            active: true,
+            // Hue based on row for rainbow effect
+            color: `hsl(${r * 40}, 70%, 50%)`
+        });
+    }
+}
+
+// Particles Array
+let particles = [];
+
+// --- JUICE FUNCTIONS ---
+
+function addShake(amount) {
+    shakeTime = amount;
+}
+
+function spawnParticles(x, y, color) {
+    for (let i = 0; i < SETTINGS.particleCount; i++) {
+        particles.push({
+            x: x,
+            y: y,
+            vx: (Math.random() - 0.5) * 10,
+            vy: (Math.random() - 0.5) * 10,
+            life: 1.0,
+            color: color,
+            size: Math.random() * 4 + 2
+        });
+    }
+}
+
+function drawTrail() {
+    // Draw the tail
+    for (let i = 0; i < ball.trail.length; i++) {
+        let pos = ball.trail[i];
+        let opacity = i / ball.trail.length; // Fade out tip
+        let size = ball.radius * opacity;
+        
+        ctx.beginPath();
+        ctx.fillStyle = `rgba(255, 255, 255, ${opacity * 0.5})`;
+        ctx.arc(pos.x, pos.y, size, 0, Math.PI * 2);
+        ctx.fill();
+    }
+}
+
+function applySquashStretch() {
+    // Slowly return to normal shape (lerp)
+    ball.scaleX += (1 - ball.scaleX) * 0.1;
+    ball.scaleY += (1 - ball.scaleY) * 0.1;
+}
+
+// --- CORE LOGIC ---
+
+function update() {
+    // 1. Hit Stop Logic (Freeze game briefly on impact)
+    if (hitStopTimer > 0) {
+        hitStopTimer--;
+        return; // Skip update loop
+    }
+
+    // Follow mouse
+    if (!gameActive) {
+        ball.x = paddle.x + paddle.width / 2;
+        ball.y = paddle.y - 20;
+    } else {
+        // Record trail
+        ball.trail.push({x: ball.x, y: ball.y});
+        if (ball.trail.length > SETTINGS.trailLength) ball.trail.shift();
+
+        // Move Ball
+        ball.x += ball.vx;
+        ball.y += ball.vy;
+
+        // Wall Collisions
+        if (ball.x + ball.radius > canvas.width || ball.x - ball.radius < 0) {
+            ball.vx *= -1;
+            // JUICE: Squash vertical, stretch horizontal
+            ball.scaleX = 0.6; 
+            ball.scaleY = 1.4;
+        }
+        if (ball.y - ball.radius < 0) {
+            ball.vy *= -1;
+            // JUICE: Squash horizontal, stretch vertical
+            ball.scaleY = 0.6; 
+            ball.scaleX = 1.4;
+        }
+        if (ball.y > canvas.height) {
+            resetGame(); // Game Over
+        }
+
+        // Paddle Collision
+        if (ball.y + ball.radius > paddle.y &&
+            ball.x > paddle.x &&
+            ball.x < paddle.x + paddle.width) {
+            
+            ball.vy = -Math.abs(ball.vy);
+            
+            // Add "English" (angle) based on where it hit the paddle
+            let hitPoint = ball.x - (paddle.x + paddle.width / 2);
+            ball.vx = hitPoint * 0.15;
+
+            // JUICE: Massive Shake and Squash
+            addShake(10);
+            ball.scaleY = 0.5;
+            ball.scaleX = 1.5;
+            spawnParticles(ball.x, ball.y, '#fff');
+        }
+
+        // Brick Collision
+        bricks.forEach(b => {
+            if (!b.active) return;
+            if (ball.x > b.x && ball.x < b.x + brickWidth &&
+                ball.y > b.y && ball.y < b.y + brickHeight) {
+                
+                ball.vy *= -1;
+                b.active = false;
+                
+                // JUICE: Explosion, Shake, and HitStop
+                spawnParticles(b.x + brickWidth/2, b.y + brickHeight/2, b.color);
+                addShake(5);
+                hitStopTimer = SETTINGS.hitStopDuration / 16; // approx frames
+            }
+        });
+    }
+
+    // Update Particles
+    particles.forEach((p, index) => {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= 0.03;
+        if (p.life <= 0) particles.splice(index, 1);
+    });
+
+    applySquashStretch();
+
+    // Reduce Shake
+    if (shakeTime > 0) shakeTime--;
+}
+
+function draw() {
+    // Clear Canvas
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Apply Shake Offset
+    ctx.save();
+    if (shakeTime > 0) {
+        let dx = (Math.random() - 0.5) * SETTINGS.shakeIntensity;
+        let dy = (Math.random() - 0.5) * SETTINGS.shakeIntensity;
+        ctx.translate(dx, dy);
+    }
+
+    // Draw Particles
+    particles.forEach(p => {
+        ctx.globalAlpha = p.life;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+        ctx.fill();
+        ctx.globalAlpha = 1.0;
+    });
+
+    // Draw Bricks (with Glow)
+    ctx.shadowBlur = 15;
+    bricks.forEach(b => {
+        if (b.active) {
+            ctx.fillStyle = b.color;
+            ctx.shadowColor = b.color;
+            ctx.fillRect(b.x, b.y, brickWidth, brickHeight);
+        }
+    });
+    ctx.shadowBlur = 0; // Reset glow for other elements
+
+    // Draw Paddle
+    ctx.fillStyle = paddle.color;
+    ctx.shadowColor = paddle.color;
+    ctx.shadowBlur = 20;
+    ctx.fillRect(paddle.x, paddle.y, paddle.width, paddle.height);
+    ctx.shadowBlur = 0;
+
+    // Draw Ball Trail
+    drawTrail();
+
+    // Draw Ball (with Squash & Stretch transform)
+    ctx.translate(ball.x, ball.y);
+    ctx.scale(ball.scaleX, ball.scaleY);
+    ctx.fillStyle = SETTINGS.ballColor;
+    ctx.beginPath();
+    ctx.arc(0, 0, ball.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Restore context (undo shake and scale)
+    ctx.restore();
+
+    requestAnimationFrame(loop);
+}
+
+function loop() {
+    update();
+    draw();
+}
+
+function resetGame() {
+    gameActive = false;
+    ball.trail = [];
+    document.getElementById('ui').style.opacity = 1;
+    // Reset bricks if all gone
+    if (bricks.every(b => !b.active)) {
+        bricks.forEach(b => b.active = true);
+    }
+}
+
+// Input Handling
+window.addEventListener('mousemove', e => {
+    const rect = canvas.getBoundingClientRect();
+    paddle.x = e.clientX - rect.left - paddle.width / 2;
+});
+
+window.addEventListener('mousedown', () => {
+    if (!gameActive) {
+        gameActive = true;
+        ball.vx = 4;
+        ball.vy = -SETTINGS.ballSpeed;
+        document.getElementById('ui').style.opacity = 0;
+    }
+});
+
+// Start
+loop();
+
+</script>
+</body>
+</html>
